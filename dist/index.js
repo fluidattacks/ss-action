@@ -20431,7 +20431,10 @@ function resolveAuth(group, apiToken, env) {
     });
   }
   if (!group) {
-    return unauthenticated({ level: "warning", text: "'group' is required for OIDC authentication. Running unauthenticated." });
+    return unauthenticated({
+      level: "warning",
+      text: "'group' is required for OIDC authentication. Running unauthenticated."
+    });
   }
   if (!GROUP_PATTERN.test(group)) {
     return unauthenticated({ level: "warning", text: "Invalid 'group' value. Running unauthenticated." });
@@ -23837,9 +23840,12 @@ async function run(policy, env = process.env) {
   const inputs = readInputs();
   const workspace = env["GITHUB_WORKSPACE"] ?? process.cwd();
   info(`Current branch: ${env["GITHUB_HEAD_REF"] || env["GITHUB_REF_NAME"] || ""}`);
+  if (policy.configRequired && !inputs.scanConfigPath) {
+    throw new ActionError("scan_config_path is required");
+  }
   const userConfig = await readUserConfig(workspace, inputs.scanConfigPath);
   const git = createGit(workspace);
-  const decision = resolveMode(inputs.scannerMode, await readEventFacts(env, git));
+  const decision = inputs.scannerMode === "diff" ? resolveMode(inputs.scannerMode, await readEventFacts(env, git)) : { mode: "full" };
   if (decision.mode === "full" && decision.warning) warning(decision.warning);
   let changedFiles;
   if (decision.mode === "diff") {
