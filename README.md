@@ -145,9 +145,12 @@ You can upload the SARIF file to GitHub's Security tab so findings appear as **C
 
 When `scan_config_path` is provided, the action uses that file exclusively. When omitted, the action runs with built-in defaults: scans the entire repository and writes results to `.fluidattacks-ss-results.sarif`.
 
-Only the `ss` and `output` keys are used by this action.
+Only the `ss`, `output`, `strict` and `strictness_threshold` keys are used by this action.
 
 ```yaml
+strict: false
+strictness_threshold: high   # optional: low, medium, high or critical
+
 ss:
   include:
     - .          # paths to scan
@@ -170,6 +173,10 @@ A list of paths (files or directories) to scan.
 
 A list of paths to exclude from the scan. Applied in both full and differential modes.
 
+### `strict` and `strictness_threshold`
+
+Control which vulnerabilities set the `vulnerabilities_found` output to `true`. See [Breaking the build](#breaking-the-build) for how they work and how the inputs of the same name interact with them.
+
 ### `output`
 
 Controls the results file written to the repository workspace.
@@ -185,6 +192,10 @@ Controls the results file written to the repository workspace.
 |---|---|---|---|
 | `scan_config_path` | No | — | Path to the YAML configuration file, relative to the repository root. When omitted, the action runs with built-in defaults. The job fails if the file does not exist at the given path. |
 | `scanner_mode` | No | `full` | Scan mode. `full` scans the entire repository (default). `diff` scans only changed files versus the base branch or PR base. |
+| `strict` | No | — | `true` or `false`. Sets `vulnerabilities_found` to `true` when vulnerabilities are found. The scan step does not fail by itself. Overrides `strict` in the configuration file. When omitted, the configuration file decides. See [Breaking the build](#breaking-the-build). |
+| `strictness_threshold` | No | — | `low`, `medium`, `high` or `critical`. Sets `vulnerabilities_found` to `true` only for vulnerabilities at or above this severity. The scan step does not fail by itself. Overrides `strictness_threshold` in the configuration file. When omitted, the configuration file decides. See [Breaking the build](#breaking-the-build). |
+| `group` | No | — | Fluid Attacks group to authenticate as. Required only for OpenID Connect. See [Authentication](#authentication). |
+| `api_token` | No | — | Group token, used when OpenID Connect is not an option. Takes precedence over OIDC. See [Authentication](#authentication). |
 
 ### `scan_config_path`
 
@@ -216,12 +227,56 @@ Diff mode is only active on `push` and `pull_request` events. For any other even
     scanner_mode: diff
 ```
 
+### Breaking the build
+
+The action does **not** fail the scan step when it finds vulnerabilities, with or without `strict` and `strictness_threshold`. The step ends successfully and sets the `vulnerabilities_found` output. This is by design: the same job can post-process the SARIF results and break the build, with no need for a separate scan step.
+
+Two inputs define which vulnerabilities set `vulnerabilities_found` to `true`, and you only need one of them.
+
+Any vulnerability:
+
+```yaml
+- uses: fluidattacks/ss-action@<version>
+  id: scan
+  with:
+    strict: true
+```
+
+Only vulnerabilities at or above a severity (`low`, `medium`, `high` or `critical`):
+
+```yaml
+- uses: fluidattacks/ss-action@<version>
+  id: scan
+  with:
+    strictness_threshold: high
+```
+
+`strictness_threshold` works by itself, with or without `strict`. The scan always reports every vulnerability, and `vulnerabilities_found` is `true` only for those that reach the threshold.
+
+To break the build, add a step after the scan that fails the job when that output is `true`:
+
+```yaml
+- name: Break the build
+  if: steps.scan.outputs.vulnerabilities_found == 'true'
+  run: exit 1
+```
+
+Place it after the steps that need the results, such as the SARIF upload with `if: always()`.
+
+How the decision is made:
+
+- **Unauthenticated runs:** `strict: true` sets `vulnerabilities_found` to `true` on any vulnerability, and `strictness_threshold` on those at or above that severity.
+- **Authenticated runs:** the minimum CVSS score defined in your group's platform policy also applies. When both a policy and `strictness_threshold` are present, the stricter of the two applies, so the workflow can only make the gate stricter than the platform, never looser.
+- **Precedence:** the inputs override `strict` and `strictness_threshold` in the configuration file, including `strict: false` over a file that says `true`. When an input is omitted, the file decides.
+- **Invalid values:** a value that is not `true`/`false` (for `strict`) or not one of `low`, `medium`, `high`, `critical` (for `strictness_threshold`, lowercase only) is ignored with a warning, so the configuration file decides.
+
 ## Action outputs
 
 | Output | Description |
 |---|---|
+| `skip` | `true` when the scan was skipped because a `diff` run found no changed files, `false` otherwise |
 | `sarif_file` | Path to the SARIF results file |
-| `vulnerabilities_found` | `true` if any vulnerabilities were detected, `false` otherwise |
+| `vulnerabilities_found` | `true` if any vulnerabilities were detected (at or above the threshold that applies), `false` otherwise |
 
 You can use these outputs in subsequent workflow steps. For example:
 
@@ -244,6 +299,21 @@ ss:
     - services/legacy/
 ```
 
+### Strict mode: block merges with vulnerabilities
+
+Set `strict: true` or `strictness_threshold` (as an action input or in your configuration file) so that `vulnerabilities_found` is `true` for the vulnerabilities that should block the merge. The scan step does not fail by itself, so add a step that fails the job when that output is `true`, and enable **Require status checks to pass before merging** in your repository's branch protection settings:
+
+```yaml
+- uses: fluidattacks/ss-action@<version>
+  id: scan
+  with:
+    strictness_threshold: high
+
+- name: Break the build
+  if: steps.scan.outputs.vulnerabilities_found == 'true'
+  run: exit 1
+```
+
 ### Export results as CSV
 
 ```yaml
@@ -256,7 +326,7 @@ output:
 
 ### The scan runs but no results appear in the Security tab
 
-Make sure the "Upload SARIF" step is included in your workflow and uses `if: always()` so it runs even if the scan finds vulnerabilities.
+Make sure the "Upload SARIF" step is included in your workflow and uses `if: always()` so it runs even if a later step breaks the build.
 
 ### The differential scan analyzes all files instead of just changes
 
@@ -265,6 +335,14 @@ Verify that `fetch-depth: 0` is set in the `actions/checkout` step and that `sca
 ### The action doesn't detect my default branch
 
 The action runs `git remote show origin` to detect the default branch. This requires `fetch-depth: 0` in the checkout step so the remote metadata is available. If detection fails, verify that the `origin` remote is correctly configured in your repository.
+
+### The pipeline does not fail when there are vulnerabilities
+
+The scan step never fails because of findings, even with `strict: true` or `strictness_threshold`. Add a step that fails when `vulnerabilities_found` is `true`. See [Breaking the build](#breaking-the-build).
+
+### The pipeline fails unexpectedly
+
+Check which step fails. Your own break-the-build step fails the job when `vulnerabilities_found` is `true`. Set `strict: false`, or raise `strictness_threshold`, to change which findings set that output. The action input wins over the configuration file.
 
 ### The job fails with "not found in repository"
 

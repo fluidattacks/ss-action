@@ -38,18 +38,21 @@ inputs:
     default: ''
   strict:
     description: >
-      Break the build when vulnerabilities are found. On authenticated runs the
-      platform's minimum CVSS score applies, otherwise any vulnerability
-      breaks. Overrides "strict" in the config file. When empty, the config
-      file decides.
+      Set to true if you want to break the build when the scanner finds any
+      vulnerability. The scan step does not fail by itself, you need to use the
+      "vulnerabilities_found" output. On authenticated runs the platform's
+      minimum CVSS score applies, otherwise any vulnerability counts. Overrides
+      "strict" in the config file. When empty, the config file decides.
     required: false
     default: ''
   strictness_threshold:
     description: >
-      Break the build only for vulnerabilities at or above this severity: low,
-      medium, high or critical. Combined with the platform severity policy,
-      the strictest of the two applies. Overrides the config file. When empty,
-      the config file decides.
+      Set to low, medium, high or critical if you want to break the build only
+      when the scanner finds vulnerabilities at or above that severity. The scan
+      step does not fail by itself, you need to use the "vulnerabilities_found"
+      output. Combined with the platform severity policy, the strictest of the
+      two applies. Overrides the config file. When empty, the config file
+      decides.
     required: false
     default: ''
 
@@ -59,7 +62,11 @@ outputs:
   sarif_file:
     description: 'Path to SARIF results file (if SARIF format selected)'
   vulnerabilities_found:
-    description: 'Whether vulnerabilities were found (true/false)'
+    description: >
+      true if the scanner found vulnerabilities that break the build according
+      to your configuration (strict, strictness_threshold), false otherwise,
+      including when neither is set. The scan step does not fail by itself:
+      use this output in a later step to break the build.
 
 runs:
   using: 'node24'
